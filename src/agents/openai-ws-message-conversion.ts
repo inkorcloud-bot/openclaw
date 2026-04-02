@@ -13,7 +13,31 @@ import { buildAssistantMessage, buildUsageWithNoCost } from "./stream-message-sh
 
 type AnyMessage = Message & { role: string; content: unknown };
 type AssistantMessageWithPhase = AssistantMessage & { phase?: OpenAIResponsesAssistantPhase };
-export type ReplayModelInfo = { input?: ReadonlyArray<string> };
+export type ReplayModelInfo = {
+  input?: ReadonlyArray<string>;
+  /** Provider id from the resolved model (drives reasoning replay policy for Responses input). */
+  provider?: string;
+};
+
+/** Official stacks that accept reasoning items replayed into `input` alongside `previous_response_id`. */
+const RESPONSES_REASONING_REPLAY_PROVIDERS = new Set(
+  ["openai", "openai-codex", "azure-openai", "azure-openai-responses"].map((p) => p.toLowerCase()),
+);
+
+/**
+ * When false, assistant `thinking` blocks are not converted to `reasoning` input items
+ * (avoids broken gateways that reject `rs_*` replay while still allowing `previous_response_id`).
+ */
+export function shouldReplayResponsesReasoning(provider: string | undefined): boolean {
+  if (provider === undefined) {
+    return true;
+  }
+  const trimmed = provider.trim();
+  if (trimmed.length === 0) {
+    return true;
+  }
+  return RESPONSES_REASONING_REPLAY_PROVIDERS.has(trimmed.toLowerCase());
+}
 type ReplayableReasoningItem = Extract<InputItem, { type: "reasoning" }>;
 type ReplayableReasoningSignature = {
   type: "reasoning" | `reasoning.${string}`;
@@ -384,9 +408,11 @@ export function convertMessagesToInputItems(
 
           if (block.type === "thinking") {
             pushAssistantText();
-            const reasoningItem = parseThinkingSignature(block.thinkingSignature);
-            if (reasoningItem) {
-              items.push(reasoningItem);
+            if (shouldReplayResponsesReasoning(modelOverride?.provider)) {
+              const reasoningItem = parseThinkingSignature(block.thinkingSignature);
+              if (reasoningItem) {
+                items.push(reasoningItem);
+              }
             }
             continue;
           }

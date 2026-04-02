@@ -20,6 +20,7 @@ import {
   hasWsSession,
   planTurnInput,
   releaseWsSession,
+  shouldReplayResponsesReasoning,
 } from "./openai-ws-stream.js";
 import { log } from "./pi-embedded-runner/logger.js";
 
@@ -980,6 +981,76 @@ describe("buildAssistantMessageFromResponse", () => {
       id: "fc_tool",
     });
   });
+
+  it("skips reasoning replay for custom providers (e.g. cch) but keeps function_call items", () => {
+    const response = {
+      id: "resp_cch_reasoning",
+      object: "response",
+      created_at: Date.now(),
+      status: "completed",
+      model: "gpt-5.1-codex-mini",
+      output: [
+        {
+          type: "reasoning",
+          id: "rs_cch",
+          content: "Hidden",
+        },
+        {
+          type: "function_call",
+          id: "fc_cch",
+          call_id: "call_cch",
+          name: "exec",
+          arguments: "{}",
+        },
+      ],
+      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+    } as unknown as ResponseObject;
+
+    const assistant = buildAssistantMessageFromResponse(response, {
+      api: "openai-responses",
+      provider: "cch",
+      id: "gpt-5.1-codex-mini",
+    });
+
+    const gated = convertMessagesToInputItems(
+      [assistant] as Parameters<typeof convertMessagesToInputItems>[0],
+      { input: ["text"], provider: "cch" },
+    );
+    expect(gated.map((item) => item.type)).toEqual(["function_call"]);
+    expect(gated[0]).toMatchObject({
+      type: "function_call",
+      call_id: "call_cch",
+      id: "fc_cch",
+    });
+
+    const official = convertMessagesToInputItems(
+      [assistant] as Parameters<typeof convertMessagesToInputItems>[0],
+      { input: ["text"], provider: "openai" },
+    );
+    expect(official.map((item) => item.type)).toEqual(["reasoning", "function_call"]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("shouldReplayResponsesReasoning", () => {
+  it("allows official OpenAI / Azure / Codex provider ids (case-insensitive)", () => {
+    expect(shouldReplayResponsesReasoning("openai")).toBe(true);
+    expect(shouldReplayResponsesReasoning("OpenAI")).toBe(true);
+    expect(shouldReplayResponsesReasoning("azure-openai")).toBe(true);
+    expect(shouldReplayResponsesReasoning("azure-openai-responses")).toBe(true);
+    expect(shouldReplayResponsesReasoning("openai-codex")).toBe(true);
+  });
+
+  it("denies custom gateways such as cch", () => {
+    expect(shouldReplayResponsesReasoning("cch")).toBe(false);
+  });
+
+  it("defaults to true when provider is omitted or blank (backward compatible)", () => {
+    expect(shouldReplayResponsesReasoning(undefined)).toBe(true);
+    expect(shouldReplayResponsesReasoning("")).toBe(true);
+    expect(shouldReplayResponsesReasoning("   ")).toBe(true);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1013,6 +1084,30 @@ describe("planTurnInput", () => {
         call_id: "call_1",
         output: "file.txt",
       },
+    ]);
+  });
+
+  it("incremental tool-only replay is unchanged for custom providers (no assistant history in slice)", () => {
+    const context = {
+      systemPrompt: "You are helpful.",
+      messages: [
+        userMsg("Run ls"),
+        assistantMsg([], [{ id: "call_1|fc_1", name: "exec", args: { cmd: "ls" } }]),
+        toolResultMsg("call_1|fc_1", "file.txt"),
+      ] as Parameters<typeof convertMessagesToInputItems>[0],
+      tools: [],
+    };
+
+    const turnInput = planTurnInput({
+      context,
+      model: { ...replayModel, provider: "cch" },
+      previousResponseId: "resp_prev",
+      lastContextLength: 2,
+    });
+
+    expect(turnInput.mode).toBe("incremental_tool_results");
+    expect(turnInput.inputItems).toEqual([
+      { type: "function_call_output", call_id: "call_1", output: "file.txt" },
     ]);
   });
 

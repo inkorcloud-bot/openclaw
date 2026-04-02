@@ -191,6 +191,7 @@ export {
   convertMessagesToInputItems,
   convertTools,
   planTurnInput,
+  shouldReplayResponsesReasoning,
 } from "./openai-ws-message-conversion.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
